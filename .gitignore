@@ -1,0 +1,6 @@
+config.json
+service-account.json
+*.json.key
+.venv/
+__pycache__/
+*.ics
