@@ -1,6 +1,9 @@
 {
   "address": "Anarisvägen 14",
   "calendar_id": "KLISTRA-IN-KALENDER-ID@group.calendar.google.com",
+  "auth": "oauth",
+  "client_secret_file": "client_secret.json",
+  "token_file": "token.json",
   "service_account_file": "service-account.json",
   "start_time": "07:00",
   "end_time": "10:00",

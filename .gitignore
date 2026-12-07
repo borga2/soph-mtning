@@ -4,3 +4,5 @@ service-account.json
 .venv/
 __pycache__/
 *.ics
+client_secret*.json
+token.json

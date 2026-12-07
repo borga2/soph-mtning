@@ -5,6 +5,7 @@ i en egen Google-kalender (eller skriver en .ics-fil).
 Användning:
   python3 sophamtning.py --dry-run            # visa vilka hämtningar som räknas fram
   python3 sophamtning.py --ics sophamtning.ics  # skriv en kalenderfil
+  python3 sophamtning.py --login              # logga in med Google (en gång)
   python3 sophamtning.py --sync               # synka till Google Kalender
 
 Inställningar läses från config.json bredvid skriptet (se config.example.json).
@@ -22,6 +23,7 @@ import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 API_URL = "https://futureweb.nvoa.se/EDP/FutureWebBasic/SimpleWastePickup"
 TZ = "Europe/Stockholm"
 EVENT_SOURCE = "nvoa-sophamtning"
@@ -29,6 +31,9 @@ EVENT_SOURCE = "nvoa-sophamtning"
 DEFAULTS = {
     "address": "Anarisvägen 14",
     "calendar_id": "",
+    "auth": "oauth",  # "oauth" (som du själv) eller "service_account"
+    "client_secret_file": "client_secret.json",
+    "token_file": "token.json",
     "service_account_file": "service-account.json",
     "start_time": "07:00",
     "end_time": "10:00",
@@ -149,9 +154,58 @@ def _google_body(e: dict, cfg: dict) -> dict:
     }
 
 
+def _credentials(cfg: dict, base: Path):
+    """Inloggningsuppgifter för Google, antingen som användare (OAuth) eller tjänstekonto."""
+    if cfg.get("auth", "oauth") == "service_account":
+        from google.oauth2 import service_account
+        return service_account.Credentials.from_service_account_file(
+            str(base / cfg["service_account_file"]), scopes=SCOPES)
+
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    token_path = base / cfg["token_file"]
+    if not token_path.exists():
+        raise SystemExit(f"Hittar inte {token_path.name}. Logga in först: "
+                         "python sophamtning.py --login")
+    creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
+    if not creds.valid:
+        if creds.expired and creds.refresh_token:
+            from google.auth.exceptions import RefreshError
+            try:
+                creds.refresh(Request())
+            except RefreshError as err:
+                raise SystemExit(f"Kunde inte förnya inloggningen ({err}). Kör --login igen.")
+            token_path.write_text(creds.to_json(), encoding="utf-8")
+        else:
+            raise SystemExit("Inloggningen gäller inte längre. Kör --login igen.")
+    return creds
+
+
+def login(cfg: dict, base: Path, port: int) -> None:
+    """Engångsinloggning med Google. Sparar token.json bredvid skriptet."""
+    try:
+        from google_auth_oauthlib.flow import InstalledAppFlow
+    except ImportError:
+        raise SystemExit("Installera först: pip install -r requirements.txt")
+    secret = base / cfg["client_secret_file"]
+    if not secret.exists():
+        raise SystemExit(f"Hittar inte {secret.name}. Se README, avsnittet om OAuth-klient.")
+    flow = InstalledAppFlow.from_client_secrets_file(str(secret), SCOPES)
+    print(f"Öppna länken nedan i en webbläsare. Om skriptet körs på finrak via ssh,\n"
+          f"anslut först med:  ssh -L {port}:localhost:{port} finrak\n", flush=True)
+    creds = flow.run_local_server(host="localhost", port=port, open_browser=False,
+                                  access_type="offline", prompt="consent")
+    token_path = base / cfg["token_file"]
+    token_path.write_text(creds.to_json(), encoding="utf-8")
+    try:
+        token_path.chmod(0o600)
+    except OSError:
+        pass
+    print(f"Inloggad. Sparade {token_path}.")
+
+
 def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
     try:
-        from google.oauth2 import service_account
         from googleapiclient.discovery import build
         from googleapiclient.errors import HttpError
     except ImportError:
@@ -159,9 +213,7 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
 
     if not cfg["calendar_id"]:
         raise SystemExit("Sätt calendar_id i config.json (kalender-id för 'Sophämtning').")
-    creds = service_account.Credentials.from_service_account_file(
-        str(base / cfg["service_account_file"]),
-        scopes=["https://www.googleapis.com/auth/calendar.events"])
+    creds = _credentials(cfg, base)
     api = build("calendar", "v3", credentials=creds, cache_discovery=False).events()
     cal = cfg["calendar_id"]
 
@@ -223,13 +275,19 @@ def main() -> None:
     p.add_argument("--dry-run", action="store_true", help="visa hämtningarna, ändra inget")
     p.add_argument("--ics", metavar="FIL", help="skriv en .ics-fil")
     p.add_argument("--sync", action="store_true", help="synka till Google Kalender")
+    p.add_argument("--login", action="store_true", help="logga in med Google (görs en gång)")
+    p.add_argument("--port", type=int, default=8085, help="port för inloggningen (standard 8085)")
     p.add_argument("--from-json", metavar="FIL", help="(test) läs tjänstens svar från fil")
     args = p.parse_args()
-    if not (args.dry_run or args.ics or args.sync):
-        p.error("ange --dry-run, --ics eller --sync")
+    if not (args.dry_run or args.ics or args.sync or args.login):
+        p.error("ange --login, --dry-run, --ics eller --sync")
 
     base = Path(__file__).resolve().parent
     cfg = load_config(base)
+    if args.login:
+        login(cfg, base, args.port)
+        if not (args.dry_run or args.ics or args.sync):
+            return
     today = date.today()
 
     if args.from_json:
