@@ -71,6 +71,7 @@ mappen med samma `client_secret.json`. Kopiera sedan `token.json` till
 
     .venv/bin/python sophamtning.py --dry-run
     .venv/bin/python sophamtning.py --sync
+    .venv/bin/python sophamtning.py --list   # visar vad som ligger i kalendern
 
 `client_secret.json` och `token.json` ger tillgång till din kalender. Behåll
 dem bara på finrak (de står i `.gitignore`).

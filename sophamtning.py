@@ -204,6 +204,29 @@ def login(cfg: dict, base: Path, port: int) -> None:
     print(f"Inloggad. Sparade {token_path}.")
 
 
+def list_google(cfg: dict, base: Path, today: date, days: int = 60) -> None:
+    """Visar vad som faktiskt ligger i kalendern de närmaste dagarna."""
+    from googleapiclient.discovery import build
+    api = build("calendar", "v3", credentials=_credentials(cfg, base),
+                cache_discovery=False).events()
+    start = datetime.combine(today, datetime.min.time())
+    res = api.list(calendarId=cfg["calendar_id"], timeMin=start.isoformat() + "Z",
+                   timeMax=(start + timedelta(days=days)).isoformat() + "Z",
+                   singleEvents=True, showDeleted=True, orderBy="startTime",
+                   maxResults=250).execute()
+    print(f"Kalender: {res.get('summary')} ({cfg['calendar_id']}), "
+          f"tidszon {res.get('timeZone')}")
+    items = res.get("items", [])
+    if not items:
+        print(f"Inga händelser de närmaste {days} dagarna.")
+    for it in items:
+        when = it.get("start", {}).get("dateTime") or it.get("start", {}).get("date")
+        own = (it.get("extendedProperties", {}).get("private", {}).get("source")
+               == EVENT_SOURCE)
+        print(f"  {when}  {it.get('status'):9}  {'skript' if own else 'annan':6}  "
+              f"{it.get('summary', '')}")
+
+
 def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
     try:
         from googleapiclient.discovery import build
@@ -223,7 +246,7 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
     while True:
         res = api.list(calendarId=cal, timeMin=time_min, singleEvents=True,
                        privateExtendedProperty=f"source={EVENT_SOURCE}",
-                       pageToken=page, maxResults=2500).execute()
+                       showDeleted=True, pageToken=page, maxResults=2500).execute()
         cal_name = cal_name or res.get("summary")
         for item in res.get("items", []):
             existing[item["id"]] = item
@@ -233,7 +256,9 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
 
     wanted = {e["id"]: e for e in events}
     print(f"Kalender: {cal_name or '(okänt namn)'} ({cal})")
-    print(f"Hittade {len(existing)} befintliga framtida hämtningar från skriptet.")
+    cancelled = {k for k, v in existing.items() if v.get("status") == "cancelled"}
+    print(f"Hittade {len(existing) - len(cancelled)} befintliga framtida hämtningar från "
+          f"skriptet, och {len(cancelled)} borttagna som läggs tillbaka.")
     if events:
         print(f"Hämtningar att lägga in: {len(events)}, från {events[0]['date']} "
               f"till {events[-1]['date']}.")
@@ -245,7 +270,8 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
         body = _google_body(e, cfg)
         if eid in existing:
             cur = existing[eid]
-            if (cur.get("summary") == body["summary"]
+            if (cur.get("status") != "cancelled"
+                    and cur.get("summary") == body["summary"]
                     and cur.get("description", "") == body["description"]
                     and cur["start"].get("dateTime", "")[11:16] == cfg["start_time"]
                     and cur["end"].get("dateTime", "")[11:16] == cfg["end_time"]):
@@ -262,7 +288,7 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
             api.update(calendarId=cal, eventId=eid, body=body).execute()
         added += 1
 
-    for eid in existing.keys() - wanted.keys():
+    for eid in existing.keys() - wanted.keys() - cancelled:
         api.delete(calendarId=cal, eventId=eid).execute()
         removed += 1
 
@@ -287,12 +313,14 @@ def main() -> None:
     p.add_argument("--dry-run", action="store_true", help="visa hämtningarna, ändra inget")
     p.add_argument("--ics", metavar="FIL", help="skriv en .ics-fil")
     p.add_argument("--sync", action="store_true", help="synka till Google Kalender")
+    p.add_argument("--list", action="store_true",
+                   help="visa vad som ligger i kalendern de närmaste 60 dagarna")
     p.add_argument("--login", action="store_true", help="logga in med Google (görs en gång)")
     p.add_argument("--port", type=int, default=8085, help="port för inloggningen (standard 8085)")
     p.add_argument("--from-json", metavar="FIL", help="(test) läs tjänstens svar från fil")
     args = p.parse_args()
-    if not (args.dry_run or args.ics or args.sync or args.login):
-        p.error("ange --login, --dry-run, --ics eller --sync")
+    if not (args.dry_run or args.ics or args.sync or args.login or args.list):
+        p.error("ange --login, --dry-run, --ics, --sync eller --list")
 
     base = Path(__file__).resolve().parent
     cfg = load_config(base)
@@ -301,6 +329,11 @@ def main() -> None:
         if not (args.dry_run or args.ics or args.sync):
             return
     today = date.today()
+
+    if args.list:
+        list_google(cfg, base, today)
+        if not (args.dry_run or args.ics or args.sync):
+            return
 
     if args.from_json:
         services = json.loads(Path(args.from_json).read_text(encoding="utf-8"))["RhServices"]
