@@ -218,12 +218,13 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
     cal = cfg["calendar_id"]
 
     # Befintliga framtida händelser som skriptet har skapat
-    existing, page = {}, None
+    existing, page, cal_name = {}, None, None
     time_min = datetime.combine(today, datetime.min.time()).isoformat() + "Z"
     while True:
         res = api.list(calendarId=cal, timeMin=time_min, singleEvents=True,
                        privateExtendedProperty=f"source={EVENT_SOURCE}",
                        pageToken=page, maxResults=2500).execute()
+        cal_name = cal_name or res.get("summary")
         for item in res.get("items", []):
             existing[item["id"]] = item
         page = res.get("nextPageToken")
@@ -231,6 +232,14 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
             break
 
     wanted = {e["id"]: e for e in events}
+    print(f"Kalender: {cal_name or '(okänt namn)'} ({cal})")
+    print(f"Hittade {len(existing)} befintliga framtida hämtningar från skriptet.")
+    if events:
+        print(f"Hämtningar att lägga in: {len(events)}, från {events[0]['date']} "
+              f"till {events[-1]['date']}.")
+    else:
+        print("Inga hämtningar räknades fram. Kontrollera adressen med --dry-run.")
+    first_link = None
     added = updated = removed = 0
     for eid, e in wanted.items():
         body = _google_body(e, cfg)
@@ -245,7 +254,8 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
             updated += 1
             continue
         try:
-            api.insert(calendarId=cal, body=body).execute()
+            created = api.insert(calendarId=cal, body=body).execute()
+            first_link = first_link or created.get("htmlLink")
         except HttpError as err:
             if err.resp.status != 409:  # 409 = id finns (t.ex. tidigare borttagen)
                 raise
@@ -258,6 +268,8 @@ def sync_google(events: list[dict], cfg: dict, base: Path, today: date) -> None:
 
     print(f"Google Kalender: {added} nya, {updated} ändrade, {removed} borttagna, "
           f"{len(wanted)} kommande hämtningar totalt.")
+    if first_link:
+        print(f"Första nya händelsen: {first_link}")
 
 
 # ---------------------------------------------------------------- main
